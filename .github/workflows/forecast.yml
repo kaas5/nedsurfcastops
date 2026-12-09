@@ -17,9 +17,7 @@ name: forecast
 
 on:
   schedule:                      # UTC; the 00z run is complete around 03:30
-    - cron: "40 4 * * *"
-    - cron: "30 6 * * *"         # retries if NOAA or GitHub is late; skipped when already committed
-    - cron: "30 9 * * *"
+    - cron: "42 */4 * * *"
   workflow_dispatch:
     inputs:
       issue:
