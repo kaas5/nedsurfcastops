@@ -16,8 +16,6 @@
 name: forecast
 
 on:
-  schedule:                      # UTC; the 00z run is complete around 03:30
-    - cron: "42 */4 * * *"
   workflow_dispatch:
     inputs:
       issue:
