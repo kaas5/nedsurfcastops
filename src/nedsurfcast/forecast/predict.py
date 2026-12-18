@@ -2,7 +2,7 @@
 Live forecasts of the corrected spectrum at the buoy stations
 ===============================================================
 
-From one GFS-Wave run (by default the newest 00z run; the model is trained on all cycles of
+From one GFS-Wave run (by default the newest complete run; the model is trained on all cycles of
 fcfg.GFSWAVE_CYCLES, so --issue may give any of them) the inputs are built exactly as forecast/preprocess.py and
 forecast/load_data.py build them for training, the saved model (fcfg.FORECAST_MODEL, forecast/checkpoints.py)
 predicts the correction, and the result is written as JSON.
@@ -285,7 +285,7 @@ if __name__ == "__main__":
     from nedsurfcast.download.gfs import download_live, latest_issue
 
     ap = argparse.ArgumentParser(description="Live forecast of the corrected spectrum at the buoy stations")
-    ap.add_argument("--issue", help="issue time YYYYMMDDHH (default: the newest complete 00z run)")
+    ap.add_argument("--issue", help="issue time YYYYMMDDHH (default: the newest complete run, any cycle)")
     ap.add_argument("--model", help=f"model name in MODELS (default {fcfg.FORECAST_MODEL})")
     ap.add_argument("--no-download", action="store_true", help="use the files already in GFSWAVE_LIVE_DIR")
     args = ap.parse_args()

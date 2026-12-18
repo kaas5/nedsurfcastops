@@ -79,7 +79,7 @@ SPECTRUM_MODEL_DIR = FORECAST_DIR / "spectrum_model"
 CHECKPOINT_DIR = cfg.ROOT / "checkpoints"
 
 """ Live forecasts (download/gfs.py --live, forecast/predict.py) """
-# the newest 00z run and the shortest lead times (LIVE_HISTORY_LEAD_HOURS) of the runs before it, up to
+# the newest complete run (any of GFSWAVE_CYCLES) and the shortest lead times (LIVE_HISTORY_LEAD_HOURS) of the runs before it, up to
 # LIVE_HISTORY_HOURS back (history features); same file format as the archive, separate folder
 LIVE_HISTORY_LEAD_HOURS = [0, 3]
 LIVE_HISTORY_HOURS = 24                       # = the longest lag of load_data.HISTORY_LAGS

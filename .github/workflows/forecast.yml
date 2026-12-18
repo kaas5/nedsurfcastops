@@ -1,12 +1,11 @@
-# Daily live forecast: download the newest GFS-Wave 00z run, correct it with the pinned model
+# Live forecast: download the newest complete GFS-Wave run (any cycle: 00, 06, 12 or 18z), correct it with the pinned model
 # (fcfg.FORECAST_MODEL at fcfg.FORECAST_MODEL_TIMESTAMP, checkpoints in git) and commit the JSON to this
 # repository (the branch the workflow runs on, normally main). No setup needed: it pushes with GITHUB_TOKEN.
-# The daily commit also keeps the schedule alive (GitHub disables scheduled workflows after 60 days without
-# repository activity).
+# Each new run gives one commit, so a dispatch every hour or so publishes every cycle (about 4 a day).
 #
 # Output in PUBLISH_DIR (in git; predict.py itself writes to data/, which is ignored):
 #   forecast_latest.json                  the newest forecast
-#   archive/forecast_YYYYMMDD_00z.json    the last ARCHIVE_DAYS days (older files are deleted, but stay in
+#   archive/forecast_YYYYMMDD_HHz.json    every run of the last ARCHIVE_DAYS days (older files are deleted, but stay in
 #                                         the git history)
 #   archive/index.json                    list of the archived files, newest first
 # A web page can read them from https://raw.githubusercontent.com/<owner>/<repo>/main/forecasts/...
@@ -19,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       issue:
-        description: "Issue time YYYYMMDDHH (empty: the newest complete 00z run). Always recommits."
+        description: "Issue time YYYYMMDDHH (empty: the newest complete run, any cycle). Always recommits."
         required: false
         default: ""
 

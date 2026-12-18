@@ -278,16 +278,18 @@ def run_complete(issue: dt.datetime, lead: int = None) -> bool:
         return session.head(_gfswave_url(issue, lead) + ".idx", timeout=60).status_code == 200
 
 
-def latest_issue(cycle: int = None, days_back: int = 3) -> dt.datetime:
-    """The newest complete run at `cycle` (default fcfg.GFSWAVE_CYCLES[0], i.e. 00z) of the last days."""
-    cycle = fcfg.GFSWAVE_CYCLES[0] if cycle is None else cycle
+def latest_issue(cycles: list[int] = None, days_back: int = 3) -> dt.datetime:
+    """The newest complete run at any of `cycles` (default fcfg.GFSWAVE_CYCLES) of the last days. Runs are
+    checked newest first, so usually one or two requests suffice."""
+    cycles = fcfg.GFSWAVE_CYCLES if cycles is None else cycles
     now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
-    today = now.replace(hour=cycle, minute=0, second=0, microsecond=0)
-    for back in range(days_back + 1):
-        issue = today - dt.timedelta(days=back)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    candidates = sorted((today - dt.timedelta(days=back) + dt.timedelta(hours=h)
+                         for back in range(days_back + 1) for h in cycles), reverse=True)
+    for issue in candidates:
         if issue <= now and run_complete(issue):
             return issue
-    raise RuntimeError(f"no complete {cycle:02d}z run in the last {days_back} days")
+    raise RuntimeError(f"no complete run at {cycles}z in the last {days_back} days")
 
 
 def _has_leads(filename, leads) -> bool:
@@ -305,7 +307,7 @@ def _has_leads(filename, leads) -> bool:
 
 
 def download_live(issue: dt.datetime = None, overwrite: bool = False) -> dt.datetime:
-    """Everything a live forecast from run `issue` (default: the newest complete 00z run) needs, into
+    """Everything a live forecast from run `issue` (default: the newest complete run, any cycle) needs, into
     fcfg.GFSWAVE_LIVE_DIR: the run itself (fcfg.GFSWAVE_LEAD_HOURS) and the shortest lead times
     (fcfg.LIVE_HISTORY_LEAD_HOURS) of the runs every fcfg.HISTORY_RUN_INTERVAL hours before it, up to
     fcfg.LIVE_HISTORY_HOURS back (history features). Files that already hold the needed lead times are kept.
@@ -339,7 +341,7 @@ if __name__ == '__main__':
 
     ap = argparse.ArgumentParser(description="Download archived GFS-Wave forecasts")
     ap.add_argument("--spectra", action="store_true", help="download the point spectra instead of the gridded fields")
-    ap.add_argument("--live", action="store_true", help="download what a live forecast needs (newest 00z run)")
+    ap.add_argument("--live", action="store_true", help="download what a live forecast needs (newest complete run)")
     ap.add_argument("--issue", help="with --live: issue time YYYYMMDDHH instead of the newest run")
     args = ap.parse_args()
     if args.live:
