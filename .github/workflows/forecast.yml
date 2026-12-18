@@ -88,6 +88,7 @@ jobs:
         run: |
           uv run --frozen --extra forecast python - <<'EOF'
           import datetime as dt, json, math, os
+          from nedsurfcast import config as cfg
           from nedsurfcast.forecast import config as fcfg
 
           issue = dt.datetime.strptime(os.environ["ISSUE"], "%Y%m%d%H")
@@ -98,8 +99,8 @@ jobs:
               problems.append(f"issue_time {f['issue_time']}")
           if f["model_timestamp"] != fcfg.FORECAST_MODEL_TIMESTAMP:
               problems.append(f"model {f['model']} {f['model_timestamp']}, expected {fcfg.FORECAST_MODEL_TIMESTAMP}")
-          if len(f["stations"]) != len(fcfg.RWS_SPECTRA_STATIONS):
-              problems.append(f"{len(f['stations'])} stations, expected {len(fcfg.RWS_SPECTRA_STATIONS)}")
+          if len(f["stations"]) != len(cfg.RWS_SPECTRA_STATIONS):
+              problems.append(f"{len(f['stations'])} stations, expected {len(cfg.RWS_SPECTRA_STATIONS)}")
           for st in f["stations"]:
               leads = [p["lead_hours"] for p in st["forecast"]]
               if leads != fcfg.GFSWAVE_LEAD_HOURS:
