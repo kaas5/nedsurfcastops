@@ -2,28 +2,31 @@
 Live forecasts of the corrected spectrum at the buoy stations
 ===============================================================
 
-From one GFS-Wave run (00z, as in training) the inputs are built exactly as forecast/preprocess.py and
+From one GFS-Wave run (by default the newest 00z run; the model is trained on all cycles of
+fcfg.GFSWAVE_CYCLES, so --issue may give any of them) the inputs are built exactly as forecast/preprocess.py and
 forecast/load_data.py build them for training, the saved model (fcfg.FORECAST_MODEL, forecast/checkpoints.py)
 predicts the correction, and the result is written as JSON.
 
 Inputs (download/gfs.py --live, in fcfg.GFSWAVE_LIVE_DIR; the same file format as the archive):
-    run at the issue time T, f000-f072        GFS spectrum (rebuilt from the partitions) and bulk context
-    run at T - 24 h, f000-f021                nowcast at 00/03z of the previous day; history fallback
-    06/12/18z runs of the previous day, f000/f003   nowcast: history features before T
+    run at the issue time T, fcfg.GFSWAVE_LEAD_HOURS     GFS spectrum (rebuilt from the partitions) and bulk context
+    runs at T - 6, 12, 18, 24 h, f000/f003               history features before T (fcfg.LIVE_HISTORY_LEAD_HOURS)
 
-Per station (preprocess section 2 and 6): the nearest sea cell gives the partitions -> rebuilt spectrum
-(common.partition.synthesize_spectrum for the model input, preprocess._spectra_from_parts for the history,
-both stored as float32 like the zarr), HTSGW and wind are bilinear over the sea corners, peak period and
-direction nearest. load_data.history_pairs_from gives the same history pairs as in training. Location and
-fetch features come from station_location (static per station).
+Per station (preprocess sections 2 and 3): the spectrum is rebuilt from the partitions at each sea corner and
+interpolated bilinearly (preprocess.rebuild_at_station, float32 like the zarr; the model input and the history),
+HTSGW and wind are bilinear over the same sea corners, peak period and direction nearest. load_data.history_pairs_from gives the same
+history pairs as in training. Location and fetch features come from station_location (static per station).
+Time features: issue_hour and valid_hour (hour of day UTC of the issue and valid time, int8), as
+preprocess.time_variables writes them to the zarr; load_data.time_features turns them into sin/cos.
+build_inputs on the archive (fcfg.GFSWAVE_DIR) gives the same feature matrix as load_data for the same run,
+also with the history runs cut to fcfg.LIVE_HISTORY_LEAD_HOURS as download_live fetches them.
 
 Stations, their GFS cells and station_location come from fcfg.FORECAST_STATIC_FILE (small, in git; written by
 preprocess.export_forecast_static), so no zarr is needed; without that file they are read from the zarr. The
-model is fcfg.FORECAST_MODEL at the pinned fcfg.FORECAST_MODEL_TIMESTAMP (its checkpoints are in git).
+model is fcfg.FORECAST_MODEL at the pinned fcfg.FORECAST_MODEL_TIMESTAMP (local checkpoints, not in git; the operational model lives in another repo).
 
 Output (fcfg.FORECAST_OUTPUT_DIR/forecast_YYYYMMDD_HHz.json and forecast_latest.json):
     issue_time, model, model_timestamp, created, freq (Hz), units, period_bands (Hz), stations: list of
-        id, name, lat, lon, evaluated (False for fcfg.TRAIN_ONLY_STATIONS: trained on, never tested)
+        id, name, lat, lon, evaluated (False for cfg.TRAIN_ONLY_STATIONS: trained on, never tested)
         forecast: per lead time  lead_hours, valid_time, wind (GFS 10 m wind at the station: speed m/s, dir
             degree coming from; u and v bilinear over the sea corners, as the model input), and for "corrected" (model) and "gfs" (the rebuilt
             GFS spectrum, uncorrected):
@@ -46,15 +49,15 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from nedsurfcast.common.partition import partition_spectrum, synthesize_spectrum
+from nedsurfcast.common.partition import partition_spectrum
 from nedsurfcast.forecast import config as fcfg
+from nedsurfcast import config as cfg
 from nedsurfcast.forecast.checkpoints import load_model
 from nedsurfcast.forecast.load_data import PERIOD_BANDS, _wind_from, corrected_spectrum, features, history_pairs_from
-from nedsurfcast.forecast.preprocess import (_spectra_from_parts, extract_gfs_cells, gfs_parts, load,
+from nedsurfcast.forecast.preprocess import (extract_gfs_cells, load, rebuild_at_station,
                                              load_forecast_static, spectrum_freqs, station_cells)
 from nedsurfcast.forecast.scoring import band_hm0
 
-PREVIOUS_LEADS = list(range(0, 24, 3))     # of the previous day's run (download.gfs.LIVE_PREVIOUS_LEADS)
 DECIMALS = dict(energy=5, direction=1, hm0=3, partition=4, wind_speed=1, wind_dir=0)
 
 
@@ -70,7 +73,7 @@ def _run_file(run_dir: Path, issue: dt.datetime) -> Path:
 
 
 def station_setup() -> dict:
-    """Stations (fcfg.RWS_SPECTRA_STATIONS) with their nearest sea cell, bilinear sea corners and location table:
+    """Stations (cfg.RWS_SPECTRA_STATIONS) with their nearest sea cell, bilinear sea corners and location table:
     from the static file (fcfg.FORECAST_STATIC_FILE, preprocess.export_forecast_static), or, if it is missing,
     from the zarr dataset (as the static file was made)."""
     static = load_forecast_static()
@@ -79,7 +82,7 @@ def station_setup() -> dict:
         st, loc = static
         out["source"] = str(fcfg.FORECAST_STATIC_FILE)
         for s in st["station"].values:
-            if s not in fcfg.RWS_SPECTRA_STATIONS:
+            if s not in cfg.RWS_SPECTRA_STATIONS:
                 continue
             row = st.sel(station=s)
             ok = np.isfinite(row["corner_weight"].values)
@@ -91,7 +94,7 @@ def station_setup() -> dict:
             out["corners"].append([(float(a), float(o)) for a, o in zip(row["corner_lat"].values[ok],
                                                                         row["corner_lon"].values[ok])])
             out["weights"].append(row["corner_weight"].values[ok])
-        missing = set(fcfg.RWS_SPECTRA_STATIONS) - set(out["names"])
+        missing = set(cfg.RWS_SPECTRA_STATIONS) - set(out["names"])
         if missing:
             print(f"warning: stations {sorted(missing)} are not in {fcfg.FORECAST_STATIC_FILE.name}; "
                   "python -m nedsurfcast.forecast.preprocess --forecast-static")
@@ -99,9 +102,9 @@ def station_setup() -> dict:
         return out
 
     st = load("stations").load()
-    sea_mask = load("grid")["sea_mask"].load()
+    sea_mask = load("sea_mask")["sea_mask"].load()
     out["source"] = str(fcfg.PARTITION_ZARR)
-    for s in [s for s in st["station"].values if s in fcfg.RWS_SPECTRA_STATIONS]:
+    for s in [s for s in st["station"].values if s in cfg.RWS_SPECTRA_STATIONS]:
         lat, lon = float(st["lat"].sel(station=s)), float(st["lon"].sel(station=s))
         c = station_cells(sea_mask, lat, lon)
         stored = (float(st["nearest_lat"].sel(station=s)), float(st["nearest_lon"].sel(station=s)))
@@ -127,19 +130,27 @@ def _parts(pts: xr.Dataset, cell_idx: list[int]) -> np.ndarray:
     return np.stack([pts[v].values[0][:, cell_idx] for v in ("hs", "tp", "dir")], -1)
 
 
-def _rebuilt(parts: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(..., 4, 3) -> history spectra (..., freq) as in the zarr groups gfs_rebuilt / gfs_nowcast (float32)."""
-    e, d = _spectra_from_parts(parts.reshape(-1, 4, 3), f)
-    shape = parts.shape[:-2] + (len(f),)
-    return (e.reshape(shape).astype(np.float32).astype(float), d.reshape(shape).astype(np.float32).astype(float))
+def _rebuilt(pts: xr.Dataset, stations: dict, cell_index: dict, f: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """extract_gfs_cells output of one run -> rebuilt spectra (lead, station, freq), rebuilt at each station's sea
+    corners and interpolated with the bilinear weights, as in the zarr group gfs_rebuilt (float32, as load_data)."""
+    parts = _parts(pts, list(range(len(cell_index))))                      # (lead, cell, 4, 3)
+    htsgw = pts["htsgw"].values[0]                                         # (lead, cell)
+    out = [rebuild_at_station(parts, htsgw, [cell_index[c] for c in corners], w, f)
+           for corners, w in zip(stations["corners"], stations["weights"])]
+    return np.stack([e for e, _ in out], 1), np.stack([d for _, d in out], 1)
 
 
-def build_inputs(issue: dt.datetime, run_dir: Path = None, nowcast_dir: Path = None, stations: dict = None) -> dict:
+def history_runs(issue: dt.datetime) -> list[dt.datetime]:
+    """The runs before `issue` that the history features need (oldest first)."""
+    n = fcfg.LIVE_HISTORY_HOURS // fcfg.HISTORY_RUN_INTERVAL
+    return [issue - dt.timedelta(hours=k * fcfg.HISTORY_RUN_INTERVAL) for k in range(n, 0, -1)]
+
+
+def build_inputs(issue: dt.datetime, run_dir: Path = None, stations: dict = None) -> dict:
     """The `data` dict of load_data.load_data for every (lead, station) of run `issue`, without buoy data:
     gfs_energy, gfs_direction, freq, index, meta, history_pairs (so load_data.features works unchanged).
-    run_dir / nowcast_dir default to the live folders; the archive folders give the training inputs."""
+    run_dir defaults to the live folder; fcfg.GFSWAVE_DIR (the archive) gives the training inputs."""
     run_dir = Path(run_dir or fcfg.GFSWAVE_LIVE_DIR)
-    nowcast_dir = Path(nowcast_dir or fcfg.GFSWAVE_LIVE_DIR / "nowcast")
     stations = stations or station_setup()
     names = stations["names"]
     f_buoy, f_sel = spectrum_freqs()
@@ -147,7 +158,6 @@ def build_inputs(issue: dt.datetime, run_dir: Path = None, nowcast_dir: Path = N
     cells, cell_index = _cells(stations)
     near = [cell_index[c] for c in stations["nearest"]]
     leads = np.array(fcfg.GFSWAVE_LEAD_HOURS)
-    previous = issue - dt.timedelta(days=1)
 
     # the run itself
     pts = extract_gfs_cells([_run_file(run_dir, issue)], cells)
@@ -155,11 +165,7 @@ def build_inputs(issue: dt.datetime, run_dir: Path = None, nowcast_dir: Path = N
         raise ValueError(f"run {issue:%Y%m%d %H}z has lead times {pts['lead_hours'].values}, expected {leads}")
     parts = _parts(pts, near)                                              # (lead, station, 4, 3)
     n_lead, n_st = parts.shape[:2]
-    gfs_e = np.full((n_lead, n_st, len(f)), np.nan, dtype=np.float32)
-    gfs_d = np.full_like(gfs_e, np.nan)
-    for il in range(n_lead):
-        for k in range(n_st):
-            gfs_e[il, k], gfs_d[il, k] = synthesize_spectrum(gfs_parts(*parts[il, k].T), f, fcfg.GFS_SPECTRUM_SHAPE)
+    gfs_e, gfs_d = _rebuilt(pts, stations, cell_index, f)                   # model input, (lead, station, freq)
     bulk = {}
     for v, src in (("gfs_htsgw", "htsgw"), ("gfs_u10", "u10"), ("gfs_v10", "v10")):
         a = pts[src].values[0]                                             # (lead, cell)
@@ -168,42 +174,34 @@ def build_inputs(issue: dt.datetime, run_dir: Path = None, nowcast_dir: Path = N
     bulk["gfs_perpw"] = pts["perpw"].values[0][:, near].astype(float)     # float64, as station_times
     bulk["gfs_dirpw"] = pts["dirpw"].values[0][:, near].astype(float)
 
-    # rebuilt spectra of this run and of the previous day's run (time, lead, station, freq)
-    e_all = np.full((2, n_lead, n_st, len(f)), np.nan)
+    # rebuilt spectra of the earlier runs and this run (time, lead, station, freq), for the history
+    runs = history_runs(issue) + [issue]
+    e_all = np.full((len(runs), n_lead, n_st, len(f)), np.nan, np.float32)
     d_all = np.full_like(e_all, np.nan)
-    e_all[1], d_all[1] = _rebuilt(parts, f)
-    prev = extract_gfs_cells([_run_file(run_dir, previous)], cells)
-    prev_leads = list(prev["lead_hours"].values)
-    if not set(PREVIOUS_LEADS) <= set(prev_leads):
-        raise ValueError(f"run {previous:%Y%m%d %H}z lacks lead times {sorted(set(PREVIOUS_LEADS) - set(prev_leads))}")
-    pe, pd_ = _rebuilt(_parts(prev, near), f)
-    for j, h in enumerate(prev_leads):
-        if h in leads:
-            e_all[0, list(leads).index(h)], d_all[0, list(leads).index(h)] = pe[j], pd_[j]
-
-    # nowcast: f000/f003 of the previous day's 00z run and of its 06/12/18z runs (rebuild_gfs_nowcast)
-    nc_valid, nc_parts = [], []
-    for run in [previous] + [previous.replace(hour=h) for h in fcfg.GFSWAVE_NOWCAST_CYCLES]:
-        src = prev if run == previous else extract_gfs_cells([_run_file(nowcast_dir, run)], cells)
-        p = _parts(src, near)
-        for j, h in enumerate(src["lead_hours"].values):
-            if int(h) in fcfg.GFSWAVE_NOWCAST_LEAD_HOURS:
-                nc_valid.append(np.datetime64(run + dt.timedelta(hours=int(h)), "ns"))
-                nc_parts.append(p[j])
-    order = np.argsort(nc_valid)
-    nc_times = np.array(nc_valid)[order]
-    e_nc, d_nc = _rebuilt(np.stack(nc_parts)[order], f)
+    e_all[-1], d_all[-1] = gfs_e, gfs_d
+    for jt, run in enumerate(runs[:-1]):
+        path = Path(run_dir) / f"gfswave_{run:%Y%m%d}_{run:%H}z.nc"
+        if not path.exists():
+            print(f"warning: {path.name} missing, history before {issue:%Y-%m-%d %H}z from the other runs only")
+            continue
+        prev = extract_gfs_cells([path], cells)
+        pe, pd_ = _rebuilt(prev, stations, cell_index, f)
+        for j, h in enumerate(prev["lead_hours"].values):
+            if h in leads:
+                e_all[jt, list(leads).index(h)], d_all[jt, list(leads).index(h)] = pe[j], pd_[j]
 
     # rows ordered like load_data: (time, lead, station)
     il, ist = (a.ravel() for a in np.meshgrid(np.arange(n_lead), np.arange(n_st), indexing="ij"))
-    it = np.ones_like(il)
+    it = np.full_like(il, len(runs) - 1)
     t_issue = np.datetime64(issue, "ns")
     meta = pd.DataFrame({"time": np.full(len(il), t_issue), "station": np.array(names)[ist],
                          "lead_hours": leads[il]} | {v: a[il, ist] for v, a in bulk.items()})
-    data = {"gfs_energy": gfs_e[il, ist].astype(float), "gfs_direction": gfs_d[il, ist].astype(float),
+    meta["issue_hour"] = np.int8(issue.hour)                               # as preprocess.time_variables
+    meta["valid_hour"] = ((issue.hour + leads[il]) % 24).astype(np.int8)
+    data = {"gfs_energy": gfs_e[il, ist], "gfs_direction": gfs_d[il, ist],
             "freq": f, "index": (it, il, ist), "meta": meta, "station_location": stations["location"]}
-    data["history_pairs"] = history_pairs_from(e_all, d_all, np.array([np.datetime64(previous, "ns"), t_issue]),
-                                               leads, e_nc, d_nc, nc_times, data["index"])
+    data["history_pairs"] = history_pairs_from(e_all, d_all, np.array([np.datetime64(r, "ns") for r in runs]),
+                                               leads, data["index"])
     return data
 
 
@@ -237,13 +235,13 @@ def wind_summary(data: dict) -> list[dict]:
             for s, d in zip(_round(speed, DECIMALS["wind_speed"]), _round(wind_dir, DECIMALS["wind_dir"]))]
 
 
-def forecast(issue: dt.datetime, model_name: str = None, run_dir: Path = None, nowcast_dir: Path = None) -> dict:
+def forecast(issue: dt.datetime, model_name: str = None, run_dir: Path = None) -> dict:
     """Corrected spectra of run `issue` at every station and lead time -> the JSON structure (module docstring)."""
     model_name = model_name or fcfg.FORECAST_MODEL
     # the pinned model; another model (--model): its newest checkpoint
     model = load_model(model_name, fcfg.FORECAST_MODEL_TIMESTAMP if model_name == fcfg.FORECAST_MODEL else None)
     stations = station_setup()
-    data = build_inputs(issue, run_dir, nowcast_dir, stations)
+    data = build_inputs(issue, run_dir, stations)
     f = data["freq"]
     if not np.allclose(model.freq, f):
         raise ValueError("the model was trained on other frequency bins")
@@ -261,7 +259,7 @@ def forecast(issue: dt.datetime, model_name: str = None, run_dir: Path = None, n
         rows = rows[np.argsort(m["lead_hours"].to_numpy()[rows])]
         out["stations"].append({
             "id": name, "name": stations["label"][k], "lat": stations["lat"][k], "lon": stations["lon"][k],
-            "evaluated": name not in fcfg.TRAIN_ONLY_STATIONS,
+            "evaluated": name not in cfg.TRAIN_ONLY_STATIONS,
             "forecast": [{"lead_hours": int(m["lead_hours"].iat[r]),
                           "valid_time": f"{issue + dt.timedelta(hours=int(m['lead_hours'].iat[r])):%Y-%m-%dT%H:%MZ}",
                           "wind": wind[r],
