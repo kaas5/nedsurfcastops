@@ -5,6 +5,7 @@
 #
 # Output in PUBLISH_DIR (in git; predict.py itself writes to data/, which is ignored):
 #   forecast_latest.json                  the newest forecast
+#   tides_latest.json                     tides along the coast (Rijkswaterstaat) for the period of the newest forecast
 #   archive/forecast_YYYYMMDD_HHz.json    every run of the last ARCHIVE_DAYS days (older files are deleted, but stay in
 #                                         the git history)
 #   archive/index.json                    list of the archived files, newest first
@@ -117,6 +118,14 @@ jobs:
               raise SystemExit("forecast not committed:\n  " + "\n  ".join(problems[:20]))
           print(f"{path.name}: {len(f['stations'])} stations x {len(fcfg.GFSWAVE_LEAD_HOURS)} lead times, ok")
           EOF
+
+      - name: Download the tides
+        if: steps.issue.outputs.skip == '0'
+        continue-on-error: true    # without tides the forecast is still published (with the previous tides file)
+        timeout-minutes: 5
+        run: >
+          uv run --frozen --extra forecast python -m nedsurfcast.download.tides
+          data/processed/forecast/forecasts/forecast_latest.json "$PUBLISH_DIR/tides_latest.json"
 
       - name: Commit the forecast
         if: steps.issue.outputs.skip == '0'
